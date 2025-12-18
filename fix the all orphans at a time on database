@@ -1,0 +1,42 @@
+DECLARE @username NVARCHAR(255);
+DECLARE @password NVARCHAR(100) = 'TempPassword123!'; -- Change this immediately after use
+DECLARE @sql NVARCHAR(MAX);
+
+-- Cursor to find all orphaned SQL users
+DECLARE orphan_cursor CURSOR FOR
+SELECT dp.name
+FROM sys.database_principals AS dp
+LEFT JOIN sys.server_principals AS sp ON dp.sid = sp.sid
+WHERE sp.sid IS NULL 
+  AND dp.type_desc = 'SQL_USER'
+  AND dp.authentication_type_desc = 'INSTANCE'
+  AND dp.name NOT IN ('guest', 'INFORMATION_SCHEMA', 'sys');
+
+OPEN orphan_cursor;
+FETCH NEXT FROM orphan_cursor INTO @username;
+
+WHILE @@FETCH_STATUS = 0
+BEGIN
+    -- Check if the Login is missing from the Server level
+    IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = @username)
+    BEGIN
+        PRINT 'Login missing. Creating Login for: ' + @username;
+        SET @sql = 'CREATE LOGIN [' + @username + '] WITH PASSWORD = ''' + @password + ''', CHECK_POLICY = OFF;';
+        EXEC sp_executesql @sql;
+    END
+    ELSE
+    BEGIN
+        PRINT 'Login exists but SID is mismatched. Syncing: ' + @username;
+    END
+
+    -- Re-link the Database User to the Server Login
+    SET @sql = 'ALTER USER [' + @username + '] WITH LOGIN = [' + @username + '];';
+    EXEC sp_executesql @sql;
+    
+    PRINT 'Successfully fixed user: ' + @username;
+
+    FETCH NEXT FROM orphan_cursor INTO @username;
+END
+
+CLOSE orphan_cursor;
+DEALLOCATE orphan_cursor;
